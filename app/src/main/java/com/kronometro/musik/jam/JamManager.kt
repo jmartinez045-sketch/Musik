@@ -36,6 +36,7 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 enum class JamRole {
     NONE,
@@ -47,24 +48,34 @@ data class DiscoveredJam(
     val serviceName: String,
     val displayName: String,
     val hostIp: String,
-    val port: Int
+    val port: Int,
+    val mode: JamMode = JamMode.SPEAKER
 )
 
 data class JamUiState(
     val role: JamRole = JamRole.NONE,
+    val mode: JamMode = JamMode.SPEAKER,
     val hostName: String = "",
     val hostAddress: String = "",
     val discoveredJams: List<DiscoveredJam> = emptyList(),
     val isDiscovering: Boolean = false,
     val isConnecting: Boolean = false,
     val peers: List<JamPeerInfo> = emptyList(),
+    val sharedQueue: List<JamQueueItem> = emptyList(),
+    val currentQueueIndex: Int = 0,
     val clockOffsetMs: Long = 0L,
     val rttMs: Long = 0L,
+    val jitterMs: Long = 0L,
     val lastDriftMs: Long = 0L,
+    val autoLatencyMs: Long = DEFAULT_AUTO_SEEK_LATENCY_MS,
     val manualOffsetMs: Long = 0L,
     val syncStatus: String = "",
     val errorMessage: String? = null
-)
+) {
+    companion object {
+        const val DEFAULT_AUTO_SEEK_LATENCY_MS = 75L
+    }
+}
 
 class JamManager(
     private val context: Context,
@@ -74,13 +85,22 @@ class JamManager(
     fun setSongLookup(lookup: (Int) -> SongEntity?) {
         songLookup = lookup
     }
+
     companion object {
         const val DEFAULT_PORT = 47832
         private const val SERVICE_TYPE = "_musikjam._tcp."
-        private const val HARD_SEEK_THRESHOLD_MS = 150L
-        private const val SOFT_DRIFT_THRESHOLD_MS = 30L
-        private const val HEARTBEAT_INTERVAL_MS = 1500L
-        private const val CLIENT_SYNC_LOOP_MS = 400L
+
+        // Speaker mode (unison) tolerances
+        private const val SPEAKER_DEADBAND_MS = 18L
+        private const val SPEAKER_HARD_SEEK_THRESHOLD_MS = 180L
+        private const val SPEAKER_HARD_SEEK_COOLDOWN_MS = 1400L
+        private const val SPEAKER_SYNC_LOOP_MS = 140L
+        private const val SPEAKER_HEARTBEAT_MS = 850L
+
+        // Shared playlist mode tolerances (no pitch warping, gentle sync)
+        private const val SHARED_HARD_SEEK_THRESHOLD_MS = 1200L
+        private const val SHARED_SYNC_LOOP_MS = 500L
+        private const val SHARED_HEARTBEAT_MS = 1800L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -109,6 +129,7 @@ class JamManager(
     private var hostHeartbeatJob: Job? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private val clients = ConcurrentHashMap<String, ConnectedClient>()
+    private val songAddedBy = ConcurrentHashMap<Int, String>()
 
     // Client state
     private var clientSocket: Socket? = null
@@ -117,11 +138,19 @@ class JamManager(
     private var clientReadJob: Job? = null
     private var clientPingJob: Job? = null
     private var clientSyncJob: Job? = null
+    private var localUserName: String = "Invitado"
 
     private data class ClockSample(val offsetMs: Long, val rttMs: Long)
-    private val clockSamples = ArrayDeque<ClockSample>(10)
+    private val clockSamples = ArrayDeque<ClockSample>(14)
     private var latestHostState: JamWireMessage? = null
     private var lastClientRttMs: Long = 0L
+
+    // Auto-calibration & pre-buffering state (Client)
+    private var pendingPrepareSongId: Int? = null
+    private var pendingPrepareStartMs: Long = 0L
+    private var lastHardSeekAtMs: Long = 0L
+    private var awaitingCalibrationAfterSeek: Boolean = false
+    private var autoSeekLatencyMs: Long = JamUiState.DEFAULT_AUTO_SEEK_LATENCY_MS
 
     private data class ConnectedClient(
         val id: String,
@@ -231,12 +260,18 @@ class JamManager(
                     if (_state.value.role == JamRole.HOST && hostIp == myIp && port == serverSocket?.localPort) {
                         return@withLock
                     }
-                    val cleanName = resolved.serviceName.removePrefix("Musik-").ifBlank { resolved.serviceName }
+                    val rawName = resolved.serviceName
+                    val mode = if (rawName.startsWith("MusikShare-")) JamMode.SHARED_PLAYLIST else JamMode.SPEAKER
+                    val cleanName = rawName
+                        .removePrefix("MusikShare-")
+                        .removePrefix("Musik-")
+                        .ifBlank { rawName }
                     val item = DiscoveredJam(
-                        serviceName = resolved.serviceName,
+                        serviceName = rawName,
                         displayName = cleanName,
                         hostIp = hostIp,
-                        port = port
+                        port = port,
+                        mode = mode
                     )
                     _state.update { current ->
                         val updated = current.discoveredJams
@@ -248,10 +283,11 @@ class JamManager(
         }
     }
 
-    fun startHosting(userName: String) {
+    fun startHosting(userName: String, mode: JamMode = JamMode.SPEAKER) {
         if (_state.value.role != JamRole.NONE) stopJam()
         stopDiscovery()
         acquireMulticastLock()
+        localUserName = userName.ifBlank { "Host" }
 
         val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         val hostLabel = if (userName.isNotBlank()) "$userName ($deviceName)" else deviceName
@@ -279,19 +315,28 @@ class JamManager(
             )
 
             withContext(Dispatchers.Main) {
+                val queueItems = buildHostQueueItems()
+                val queueIdx = playerController.getCurrentQueueIndex()
                 _state.update {
                     it.copy(
                         role = JamRole.HOST,
+                        mode = mode,
                         hostName = hostLabel,
                         hostAddress = "$ip:$port",
                         peers = listOf(hostPeer),
-                        syncStatus = "Esperando altavoces...",
+                        sharedQueue = queueItems,
+                        currentQueueIndex = queueIdx,
+                        syncStatus = if (mode == JamMode.SPEAKER) {
+                            "Esperando altavoces..."
+                        } else {
+                            "Playlist compartida lista"
+                        },
                         errorMessage = null
                     )
                 }
             }
 
-            registerNsdService(hostLabel, port)
+            registerNsdService(hostLabel, port, mode)
 
             hostAcceptJob = scope.launch(Dispatchers.IO) {
                 while (isActive && !boundSocket.isClosed) {
@@ -302,7 +347,12 @@ class JamManager(
 
             hostHeartbeatJob = scope.launch(Dispatchers.IO) {
                 while (isActive && _state.value.role == JamRole.HOST) {
-                    delay(HEARTBEAT_INTERVAL_MS)
+                    val interval = if (_state.value.mode == JamMode.SPEAKER) {
+                        SPEAKER_HEARTBEAT_MS
+                    } else {
+                        SHARED_HEARTBEAT_MS
+                    }
+                    delay(interval)
                     if (clients.isNotEmpty()) {
                         broadcastCurrentHostState()
                     }
@@ -311,9 +361,25 @@ class JamManager(
         }
     }
 
-    private fun registerNsdService(hostLabel: String, port: Int) {
+    fun switchHostMode(newMode: JamMode) {
+        if (_state.value.role != JamRole.HOST || _state.value.mode == newMode) return
+        _state.update {
+            it.copy(
+                mode = newMode,
+                syncStatus = if (clients.isEmpty()) {
+                    if (newMode == JamMode.SPEAKER) "Esperando altavoces..." else "Playlist compartida lista"
+                } else {
+                    if (newMode == JamMode.SPEAKER) "${clients.size} altavoz(es) en unísono" else "${clients.size} conectado(s) • Control compartido"
+                }
+            )
+        }
+        broadcastCurrentHostState()
+    }
+
+    private fun registerNsdService(hostLabel: String, port: Int, mode: JamMode) {
         val manager = nsdManager ?: return
-        val safeName = "Musik-${hostLabel.replace(Regex("[^A-Za-z0-9 _-]"), "").take(28)}"
+        val prefix = if (mode == JamMode.SHARED_PLAYLIST) "MusikShare-" else "Musik-"
+        val safeName = "$prefix${hostLabel.replace(Regex("[^A-Za-z0-9 _-]"), "").take(24)}"
         val serviceInfo = NsdServiceInfo().apply {
             serviceName = safeName
             serviceType = SERVICE_TYPE
@@ -355,7 +421,6 @@ class JamManager(
                     processHostIncoming(client, msg)
                 }
             }
-            // Cleanup on disconnect
             val removed = clients.entries.find { it.value.socket == socket }?.key
             if (removed != null) {
                 clients.remove(removed)
@@ -374,6 +439,7 @@ class JamManager(
                     client,
                     JamWireMessage(
                         type = JamMessageTypes.WELCOME,
+                        jamMode = _state.value.mode.wireValue,
                         clientId = client.id,
                         hostName = _state.value.hostName
                     )
@@ -404,6 +470,72 @@ class JamManager(
                 clients.remove(client.id)
                 runCatching { client.socket.close() }
                 broadcastPeers()
+            }
+            JamMessageTypes.CMD_TOGGLE_PLAY -> {
+                if (_state.value.mode == JamMode.SHARED_PLAYLIST) {
+                    withContext(Dispatchers.Main.immediate) {
+                        playerController.togglePlayPause()
+                    }
+                    broadcastCurrentHostState()
+                }
+            }
+            JamMessageTypes.CMD_NEXT -> {
+                if (_state.value.mode == JamMode.SHARED_PLAYLIST) {
+                    withContext(Dispatchers.Main.immediate) {
+                        playerController.skipNext()
+                    }
+                    broadcastCurrentHostState()
+                }
+            }
+            JamMessageTypes.CMD_PREV -> {
+                if (_state.value.mode == JamMode.SHARED_PLAYLIST) {
+                    withContext(Dispatchers.Main.immediate) {
+                        playerController.skipPrevious()
+                    }
+                    broadcastCurrentHostState()
+                }
+            }
+            JamMessageTypes.CMD_SEEK -> {
+                if (_state.value.mode == JamMode.SHARED_PLAYLIST) {
+                    val pos = msg.targetPositionMs ?: return
+                    withContext(Dispatchers.Main.immediate) {
+                        playerController.seekTo(pos)
+                    }
+                    broadcastCurrentHostState()
+                }
+            }
+            JamMessageTypes.CMD_ADD_SONG -> {
+                if (_state.value.mode == JamMode.SHARED_PLAYLIST) {
+                    val songId = msg.songId ?: return
+                    val addedByName = msg.userName ?: client.userName
+                    val song = songLookup(songId) ?: SongEntity(
+                        id = songId,
+                        titulo = msg.songTitle ?: "Canción #$songId",
+                        artista = msg.songArtist ?: "",
+                        archivoNombre = "",
+                        formato = "mp3",
+                        tamanoBytes = 0L,
+                        tienePortada = msg.songTienePortada == true,
+                        esFavorita = false,
+                        urlStream = msg.songUrlStream ?: "/musik/api.php?accion=stream&id=$songId",
+                        urlDescarga = "/musik/api.php?accion=descargar&id=$songId",
+                        urlPortada = msg.songUrlPortada
+                    )
+                    songAddedBy[song.id] = addedByName
+                    withContext(Dispatchers.Main.immediate) {
+                        playerController.appendSongToQueue(song)
+                    }
+                    broadcastCurrentHostState()
+                }
+            }
+            JamMessageTypes.CMD_PLAY_INDEX -> {
+                if (_state.value.mode == JamMode.SHARED_PLAYLIST) {
+                    val idx = msg.queueIndex ?: return
+                    withContext(Dispatchers.Main.immediate) {
+                        playerController.playQueueIndex(idx)
+                    }
+                    broadcastCurrentHostState()
+                }
             }
         }
     }
@@ -446,10 +578,13 @@ class JamManager(
         val peers = buildHostPeersList()
         _state.update {
             val count = peers.size - 1
-            it.copy(
-                peers = peers,
-                syncStatus = if (count == 0) "Esperando altavoces..." else "$count altavoz(es) conectados"
-            )
+            val statusText = when {
+                count == 0 && it.mode == JamMode.SPEAKER -> "Esperando altavoces..."
+                count == 0 -> "Playlist compartida lista"
+                it.mode == JamMode.SPEAKER -> "$count altavoz(es) en unísono"
+                else -> "$count conectado(s) • Control compartido"
+            }
+            it.copy(peers = peers, syncStatus = statusText)
         }
     }
 
@@ -464,29 +599,55 @@ class JamManager(
         }
     }
 
+    private fun buildHostQueueItems(): List<JamQueueItem> {
+        return playerController.getQueueSongs().map { song ->
+            JamQueueItem(
+                songId = song.id,
+                title = song.titulo,
+                artist = song.artista,
+                urlStream = song.urlStream,
+                tienePortada = song.tienePortada,
+                urlPortada = song.urlPortada,
+                addedBy = songAddedBy[song.id] ?: localUserName
+            )
+        }
+    }
+
     private suspend fun buildHostStateMessage(): JamWireMessage? = withContext(Dispatchers.Main.immediate) {
-        val song = playerController.getCurrentSongEntity() ?: return@withContext null
+        val mode = _state.value.mode
+        val queueItems = buildHostQueueItems()
+        val queueIdx = playerController.getCurrentQueueIndex()
+        _state.update { it.copy(sharedQueue = queueItems, currentQueueIndex = queueIdx) }
+
+        val song = playerController.getCurrentSongEntity()
         val posMs = playerController.getRawPositionMs()
         val isPlaying = playerController.isPlayWhenReady()
         val nowMs = SystemClock.elapsedRealtime()
+
+        if (song == null && mode == JamMode.SPEAKER) return@withContext null
+
         JamWireMessage(
             type = JamMessageTypes.STATE,
-            songId = song.id,
-            songTitle = song.titulo,
-            songArtist = song.artista,
-            songUrlStream = song.urlStream,
-            songTienePortada = song.tienePortada,
-            songUrlPortada = song.urlPortada,
+            jamMode = mode.wireValue,
+            songId = song?.id,
+            songTitle = song?.titulo,
+            songArtist = song?.artista,
+            songUrlStream = song?.urlStream,
+            songTienePortada = song?.tienePortada,
+            songUrlPortada = song?.urlPortada,
             isPlaying = isPlaying,
             positionMs = posMs,
-            referenceHostTimeMs = nowMs
+            referenceHostTimeMs = nowMs,
+            queueIndex = queueIdx,
+            queue = queueItems
         )
     }
 
     private fun broadcastCurrentHostState() {
-        if (_state.value.role != JamRole.HOST || clients.isEmpty()) return
+        if (_state.value.role != JamRole.HOST) return
         scope.launch(Dispatchers.IO) {
             val msg = buildHostStateMessage() ?: return@launch
+            if (clients.isEmpty()) return@launch
             clients.values.forEach { client ->
                 sendToClient(client, msg)
             }
@@ -496,6 +657,7 @@ class JamManager(
     fun joinJam(hostIp: String, port: Int, userName: String) {
         if (_state.value.role != JamRole.NONE) stopJam()
         stopDiscovery()
+        localUserName = userName.ifBlank { "Invitado" }
 
         val cleanIp = hostIp.trim()
         if (cleanIp.isBlank() || port !in 1..65535) {
@@ -514,6 +676,10 @@ class JamManager(
         clockSamples.clear()
         latestHostState = null
         lastClientRttMs = 0L
+        pendingPrepareSongId = null
+        lastHardSeekAtMs = 0L
+        awaitingCalibrationAfterSeek = false
+        autoSeekLatencyMs = JamUiState.DEFAULT_AUTO_SEEK_LATENCY_MS
 
         clientReadJob = scope.launch(Dispatchers.IO) {
             val socket = Socket()
@@ -546,7 +712,8 @@ class JamManager(
                     it.copy(
                         role = JamRole.CLIENT,
                         isConnecting = false,
-                        syncStatus = "Sincronizando reloj...",
+                        autoLatencyMs = autoSeekLatencyMs,
+                        syncStatus = "Calibrando reloj Wi-Fi...",
                         errorMessage = null
                     )
                 }
@@ -556,7 +723,7 @@ class JamManager(
                 JamWireMessage(
                     type = JamMessageTypes.HELLO,
                     deviceName = Build.MODEL ?: "Android",
-                    userName = userName.ifBlank { "Altavoz" }
+                    userName = localUserName
                 )
             )
 
@@ -584,8 +751,8 @@ class JamManager(
     private fun startClientPingLoop() {
         clientPingJob?.cancel()
         clientPingJob = scope.launch(Dispatchers.IO) {
-            // Burst initial pings for fast lock
-            repeat(7) {
+            // Burst initial pings for rapid NTP clock lock
+            repeat(9) {
                 if (!isActive) return@launch
                 sendFromClient(
                     JamWireMessage(
@@ -594,10 +761,10 @@ class JamManager(
                         rttMs = lastClientRttMs
                     )
                 )
-                delay(120L)
+                delay(90L)
             }
             while (isActive) {
-                delay(3_000L)
+                delay(2_000L)
                 sendFromClient(
                     JamWireMessage(
                         type = JamMessageTypes.PING,
@@ -613,15 +780,48 @@ class JamManager(
         clientSyncJob?.cancel()
         clientSyncJob = scope.launch(Dispatchers.Main.immediate) {
             while (isActive && _state.value.role == JamRole.CLIENT) {
-                delay(CLIENT_SYNC_LOOP_MS)
+                val mode = _state.value.mode
+                delay(if (mode == JamMode.SPEAKER) SPEAKER_SYNC_LOOP_MS else SHARED_SYNC_LOOP_MS)
+
                 val hostState = latestHostState ?: continue
                 val songId = hostState.songId ?: continue
                 val isPlaying = hostState.isPlaying == true
+
+                // Handle pre-buffered ready transition in Speaker Mode
+                val pendingId = pendingPrepareSongId
+                if (pendingId != null && pendingId == songId) {
+                    if (!isPlaying) {
+                        if (playerController.isPlayerReady()) {
+                            pendingPrepareSongId = null
+                            playerController.setPlayWhenReady(false)
+                            _state.update { it.copy(lastDriftMs = 0L, syncStatus = "En pausa") }
+                        }
+                        continue
+                    }
+
+                    val timedOut = SystemClock.elapsedRealtime() - pendingPrepareStartMs > 2_500L
+                    if (playerController.isPlayerReady() || timedOut) {
+                        val calibratedTarget = computeTargetPositionMs(hostState) + autoSeekLatencyMs
+                        playerController.seekTo(calibratedTarget)
+                        playerController.setPlayWhenReady(true)
+                        pendingPrepareSongId = null
+                        lastHardSeekAtMs = SystemClock.elapsedRealtime()
+                        awaitingCalibrationAfterSeek = true
+                        _state.update {
+                            it.copy(syncStatus = "Arranque sincronizado (auto +${autoSeekLatencyMs} ms)")
+                        }
+                    } else {
+                        _state.update { it.copy(syncStatus = "Pre-cargando buffer Wi-Fi...") }
+                    }
+                    continue
+                }
+
                 if (!isPlaying) {
                     playerController.setPlaybackSpeed(1.0f)
                     _state.update { it.copy(lastDriftMs = 0L, syncStatus = "En pausa") }
                     continue
                 }
+
                 if (!playerController.isPlayerReady() || playerController.getCurrentSongId() != songId) {
                     continue
                 }
@@ -630,25 +830,66 @@ class JamManager(
                 val actualPos = playerController.getRawPositionMs()
                 val drift = actualPos - expectedPos
 
+                if (mode == JamMode.SHARED_PLAYLIST) {
+                    // Shared Playlist mode: never warp speed, only jump if >1.2s out of sync
+                    playerController.setPlaybackSpeed(1.0f)
+                    val now = SystemClock.elapsedRealtime()
+                    if (abs(drift) > SHARED_HARD_SEEK_THRESHOLD_MS && now - lastHardSeekAtMs > 2_500L) {
+                        playerController.seekTo(expectedPos)
+                        lastHardSeekAtMs = now
+                        _state.update {
+                            it.copy(lastDriftMs = drift, syncStatus = "Sincronizando cola...")
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(lastDriftMs = drift, syncStatus = "Playlist compartida activa")
+                        }
+                    }
+                    continue
+                }
+
+                // Speaker Mode (Unison): auto-calibrate residual seek latency + proportional speed controller
+                val now = SystemClock.elapsedRealtime()
+                if (awaitingCalibrationAfterSeek && now - lastHardSeekAtMs in 350L..1200L) {
+                    awaitingCalibrationAfterSeek = false
+                    // Positive drift means client is ahead -> reduce autoSeekLatencyMs; negative -> increase
+                    val updated = (autoSeekLatencyMs - (drift * 0.55).roundToLong()).coerceIn(0L, 350L)
+                    autoSeekLatencyMs = updated
+                    _state.update { it.copy(autoLatencyMs = updated) }
+                }
+
+                // Dynamic hard threshold scales mildly with Wi-Fi jitter so jittery networks don't thrash
+                val dynamicHardThreshold = (SPEAKER_HARD_SEEK_THRESHOLD_MS + (_state.value.jitterMs / 2L))
+                    .coerceIn(SPEAKER_HARD_SEEK_THRESHOLD_MS, 280L)
+
                 when {
-                    abs(drift) > HARD_SEEK_THRESHOLD_MS -> {
+                    abs(drift) > dynamicHardThreshold && now - lastHardSeekAtMs > SPEAKER_HARD_SEEK_COOLDOWN_MS -> {
                         playerController.setPlaybackSpeed(1.0f)
-                        playerController.seekTo(expectedPos.coerceAtLeast(0L))
+                        playerController.seekTo((expectedPos + autoSeekLatencyMs).coerceAtLeast(0L))
+                        lastHardSeekAtMs = now
+                        awaitingCalibrationAfterSeek = true
                         _state.update {
                             it.copy(lastDriftMs = drift, syncStatus = "Resincronizando (${drift} ms)")
                         }
                     }
-                    abs(drift) > SOFT_DRIFT_THRESHOLD_MS -> {
-                        val speed = if (drift > 0) 0.97f else 1.03f
-                        playerController.setPlaybackSpeed(speed)
+                    abs(drift) > SPEAKER_DEADBAND_MS -> {
+                        // Proportional speed adjustment: smooth, click-free micro-alignment
+                        val targetSpeed = (1.0f - (drift / 1100f)).coerceIn(0.92f, 1.08f)
+                        playerController.setPlaybackSpeed(targetSpeed)
                         _state.update {
-                            it.copy(lastDriftMs = drift, syncStatus = "Ajustando (${drift} ms)")
+                            it.copy(
+                                lastDriftMs = drift,
+                                syncStatus = "Alineando (${if (drift >= 0) "+" else ""}$drift ms)"
+                            )
                         }
                     }
                     else -> {
                         playerController.setPlaybackSpeed(1.0f)
                         _state.update {
-                            it.copy(lastDriftMs = drift, syncStatus = "Sincronizado (${drift} ms)")
+                            it.copy(
+                                lastDriftMs = drift,
+                                syncStatus = "En unísono (±${abs(drift)} ms)"
+                            )
                         }
                     }
                 }
@@ -659,8 +900,14 @@ class JamManager(
     private suspend fun processClientIncoming(msg: JamWireMessage) {
         when (msg.type) {
             JamMessageTypes.WELCOME -> {
+                val mode = JamMode.fromWire(msg.jamMode)
                 withContext(Dispatchers.Main) {
-                    _state.update { it.copy(hostName = msg.hostName ?: it.hostAddress) }
+                    _state.update {
+                        it.copy(
+                            mode = mode,
+                            hostName = msg.hostName ?: it.hostAddress
+                        )
+                    }
                 }
             }
             JamMessageTypes.PEERS -> {
@@ -678,21 +925,40 @@ class JamManager(
                 lastClientRttMs = rtt
 
                 synchronized(clockSamples) {
-                    if (clockSamples.size >= 8) clockSamples.removeFirst()
+                    if (clockSamples.size >= 12) clockSamples.removeFirst()
                     clockSamples.addLast(ClockSample(offset, rtt))
-                    val best = clockSamples.sortedBy { it.rttMs }.take(3)
-                    val avgOffset = best.map { it.offsetMs }.average().toLong()
-                    _state.update { it.copy(clockOffsetMs = avgOffset, rttMs = rtt) }
+                    val best = clockSamples.sortedBy { it.rttMs }.take(4)
+                    val sortedOffsets = best.map { it.offsetMs }.sorted()
+                    val medianOffset = sortedOffsets[sortedOffsets.size / 2]
+                    val jitter = if (best.size >= 2) best.last().rttMs - best.first().rttMs else 0L
+                    _state.update {
+                        it.copy(
+                            clockOffsetMs = medianOffset,
+                            rttMs = rtt,
+                            jitterMs = jitter
+                        )
+                    }
                 }
             }
             JamMessageTypes.STATE -> {
                 latestHostState = msg
-                val songId = msg.songId ?: return
+                val mode = JamMode.fromWire(msg.jamMode)
+                val songId = msg.songId
                 val isPlaying = msg.isPlaying == true
-                val targetPos = computeTargetPositionMs(msg)
 
                 withContext(Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            mode = mode,
+                            sharedQueue = msg.queue ?: it.sharedQueue,
+                            currentQueueIndex = msg.queueIndex ?: it.currentQueueIndex
+                        )
+                    }
+
+                    if (songId == null) return@withContext
+                    val targetPos = computeTargetPositionMs(msg)
                     val currentId = playerController.getCurrentSongId()
+
                     if (currentId != songId) {
                         val song = songLookup(songId) ?: SongEntity(
                             id = songId,
@@ -707,19 +973,135 @@ class JamManager(
                             urlDescarga = "/musik/api.php?accion=descargar&id=$songId",
                             urlPortada = msg.songUrlPortada
                         )
-                        playerController.playSingleSongForJam(song, targetPos, isPlaying)
-                    } else {
+
+                        if (mode == JamMode.SPEAKER) {
+                            // Pre-buffer cleanly before starting so codec/Wi-Fi startup delay is eliminated
+                            pendingPrepareSongId = songId
+                            pendingPrepareStartMs = SystemClock.elapsedRealtime()
+                            playerController.prepareSingleSongForJam(song, targetPos)
+                        } else {
+                            pendingPrepareSongId = null
+                            playerController.playSingleSongForJam(song, targetPos, isPlaying)
+                        }
+                    } else if (pendingPrepareSongId == null) {
                         if (playerController.isPlayWhenReady() != isPlaying) {
                             playerController.setPlayWhenReady(isPlaying)
                             if (!isPlaying) {
                                 playerController.setPlaybackSpeed(1.0f)
                                 playerController.seekTo((msg.positionMs ?: 0L).coerceAtLeast(0L))
                             } else {
-                                playerController.seekTo(targetPos)
+                                val compensated = if (mode == JamMode.SPEAKER) {
+                                    targetPos + autoSeekLatencyMs
+                                } else {
+                                    targetPos
+                                }
+                                playerController.seekTo(compensated)
+                                lastHardSeekAtMs = SystemClock.elapsedRealtime()
+                                if (mode == JamMode.SPEAKER) {
+                                    awaitingCalibrationAfterSeek = true
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // --- Shared Playlist & Playback Controls (Host or Client) ---
+
+    fun requestTogglePlayPause() {
+        val role = _state.value.role
+        val mode = _state.value.mode
+        if (role == JamRole.NONE || role == JamRole.HOST) {
+            playerController.togglePlayPause()
+        } else if (mode == JamMode.SHARED_PLAYLIST) {
+            scope.launch(Dispatchers.IO) {
+                sendFromClient(JamWireMessage(type = JamMessageTypes.CMD_TOGGLE_PLAY))
+            }
+        }
+    }
+
+    fun requestNext() {
+        val role = _state.value.role
+        val mode = _state.value.mode
+        if (role == JamRole.NONE || role == JamRole.HOST) {
+            playerController.skipNext()
+        } else if (mode == JamMode.SHARED_PLAYLIST) {
+            scope.launch(Dispatchers.IO) {
+                sendFromClient(JamWireMessage(type = JamMessageTypes.CMD_NEXT))
+            }
+        }
+    }
+
+    fun requestPrevious() {
+        val role = _state.value.role
+        val mode = _state.value.mode
+        if (role == JamRole.NONE || role == JamRole.HOST) {
+            playerController.skipPrevious()
+        } else if (mode == JamMode.SHARED_PLAYLIST) {
+            scope.launch(Dispatchers.IO) {
+                sendFromClient(JamWireMessage(type = JamMessageTypes.CMD_PREV))
+            }
+        }
+    }
+
+    fun requestSeekTo(positionMs: Long) {
+        val role = _state.value.role
+        val mode = _state.value.mode
+        if (role == JamRole.NONE || role == JamRole.HOST) {
+            playerController.seekTo(positionMs)
+        } else if (mode == JamMode.SHARED_PLAYLIST) {
+            scope.launch(Dispatchers.IO) {
+                sendFromClient(
+                    JamWireMessage(
+                        type = JamMessageTypes.CMD_SEEK,
+                        targetPositionMs = positionMs.coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
+    }
+
+    fun requestAddSongToJam(song: SongEntity) {
+        val role = _state.value.role
+        if (_state.value.mode != JamMode.SHARED_PLAYLIST) return
+        if (role == JamRole.HOST) {
+            songAddedBy[song.id] = localUserName
+            playerController.appendSongToQueue(song)
+            broadcastCurrentHostState()
+        } else if (role == JamRole.CLIENT) {
+            scope.launch(Dispatchers.IO) {
+                sendFromClient(
+                    JamWireMessage(
+                        type = JamMessageTypes.CMD_ADD_SONG,
+                        userName = localUserName,
+                        songId = song.id,
+                        songTitle = song.titulo,
+                        songArtist = song.artista,
+                        songUrlStream = song.urlStream,
+                        songTienePortada = song.tienePortada,
+                        songUrlPortada = song.urlPortada
+                    )
+                )
+            }
+        }
+    }
+
+    fun requestPlayQueueIndex(index: Int) {
+        val role = _state.value.role
+        if (_state.value.mode != JamMode.SHARED_PLAYLIST) return
+        if (role == JamRole.HOST) {
+            playerController.playQueueIndex(index)
+            broadcastCurrentHostState()
+        } else if (role == JamRole.CLIENT) {
+            scope.launch(Dispatchers.IO) {
+                sendFromClient(
+                    JamWireMessage(
+                        type = JamMessageTypes.CMD_PLAY_INDEX,
+                        queueIndex = index
+                    )
+                )
             }
         }
     }
@@ -776,6 +1158,7 @@ class JamManager(
             runCatching { client.socket.close() }
         }
         clients.clear()
+        songAddedBy.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
 
@@ -789,6 +1172,8 @@ class JamManager(
         clientSocket = null
         clientWriter = null
         latestHostState = null
+        pendingPrepareSongId = null
+        awaitingCalibrationAfterSeek = false
 
         if (wasClient) {
             playerController.setPlaybackSpeed(1.0f)

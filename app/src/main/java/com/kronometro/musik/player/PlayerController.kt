@@ -135,6 +135,31 @@ class PlayerController(private val context: Context) {
         }
     }
 
+    private fun buildMediaItem(song: SongEntity): MediaItem? {
+        val uri = if (song.isDownloaded && song.localFilePath != null) {
+            Uri.fromFile(File(song.localFilePath))
+        } else {
+            val streamUrl = ApiConfig.resolveUrl(song.urlStream) ?: return null
+            Uri.parse(streamUrl)
+        }
+
+        val artworkUri = if (song.tienePortada) {
+            ApiConfig.resolveUrl(song.urlPortada)?.let { Uri.parse(it) }
+        } else null
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(song.titulo)
+            .setArtist(song.artista)
+            .setArtworkUri(artworkUri)
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(song.id.toString())
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
     fun playQueue(songs: List<SongEntity>, startIndex: Int = 0) {
         if (songs.isEmpty()) return
         val mc = controller ?: run {
@@ -144,37 +169,76 @@ class PlayerController(private val context: Context) {
 
         songs.forEach { songMap[it.id] = it }
 
-        val items = songs.mapNotNull { song ->
-            val uri = if (song.isDownloaded && song.localFilePath != null) {
-                Uri.fromFile(File(song.localFilePath))
-            } else {
-                val streamUrl = ApiConfig.resolveUrl(song.urlStream) ?: return@mapNotNull null
-                Uri.parse(streamUrl)
-            }
-
-            val artworkUri = if (song.tienePortada) {
-                ApiConfig.resolveUrl(song.urlPortada)?.let { Uri.parse(it) }
-            } else null
-
-            val metadata = MediaMetadata.Builder()
-                .setTitle(song.titulo)
-                .setArtist(song.artista)
-                .setArtworkUri(artworkUri)
-                .build()
-
-            MediaItem.Builder()
-                .setMediaId(song.id.toString())
-                .setUri(uri)
-                .setMediaMetadata(metadata)
-                .build()
-        }
+        val items = songs.mapNotNull { buildMediaItem(it) }
 
         if (items.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, items.lastIndex)
+        mc.setPlaybackSpeed(1.0f)
         mc.setMediaItems(items, safeIndex, 0L)
         mc.prepare()
         mc.play()
     }
+
+    fun appendSongToQueue(song: SongEntity) {
+        val mc = controller ?: run {
+            connect()
+            return
+        }
+        songMap[song.id] = song
+        val item = buildMediaItem(song) ?: return
+        if (mc.mediaItemCount == 0) {
+            mc.setPlaybackSpeed(1.0f)
+            mc.setMediaItems(listOf(item), 0, 0L)
+            mc.prepare()
+            mc.play()
+        } else {
+            mc.addMediaItem(item)
+        }
+        onHostPlayerChanged?.invoke()
+    }
+
+    fun playQueueIndex(index: Int) {
+        val mc = controller ?: return
+        if (index in 0 until mc.mediaItemCount) {
+            mc.seekToDefaultPosition(index)
+            mc.playWhenReady = true
+            if (mc.playbackState == Player.STATE_IDLE) {
+                mc.prepare()
+            }
+        }
+    }
+
+    fun getQueueSongs(): List<SongEntity> {
+        val mc = controller ?: return emptyList()
+        val list = mutableListOf<SongEntity>()
+        for (i in 0 until mc.mediaItemCount) {
+            val id = mc.getMediaItemAt(i).mediaId.toIntOrNull() ?: continue
+            val song = songMap[id]
+            if (song != null) {
+                list.add(song)
+            } else {
+                val meta = mc.getMediaItemAt(i).mediaMetadata
+                list.add(
+                    SongEntity(
+                        id = id,
+                        titulo = meta.title?.toString() ?: "Canción #$id",
+                        artista = meta.artist?.toString() ?: "",
+                        archivoNombre = "",
+                        formato = "mp3",
+                        tamanoBytes = 0L,
+                        tienePortada = meta.artworkUri != null,
+                        esFavorita = false,
+                        urlStream = "/musik/api.php?accion=stream&id=$id",
+                        urlDescarga = "/musik/api.php?accion=descargar&id=$id",
+                        urlPortada = meta.artworkUri?.toString()
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun getCurrentQueueIndex(): Int = controller?.currentMediaItemIndex ?: 0
 
     fun togglePlayPause() {
         val mc = controller ?: return
@@ -226,33 +290,35 @@ class PlayerController(private val context: Context) {
             return
         }
         songMap[song.id] = song
-        val uri = if (song.isDownloaded && song.localFilePath != null) {
-            Uri.fromFile(File(song.localFilePath))
-        } else {
-            val streamUrl = ApiConfig.resolveUrl(song.urlStream) ?: return
-            Uri.parse(streamUrl)
-        }
-        val artworkUri = if (song.tienePortada) {
-            ApiConfig.resolveUrl(song.urlPortada)?.let { Uri.parse(it) }
-        } else null
-
-        val metadata = MediaMetadata.Builder()
-            .setTitle(song.titulo)
-            .setArtist(song.artista)
-            .setArtworkUri(artworkUri)
-            .build()
-
-        val item = MediaItem.Builder()
-            .setMediaId(song.id.toString())
-            .setUri(uri)
-            .setMediaMetadata(metadata)
-            .build()
+        val item = buildMediaItem(song) ?: return
 
         mc.setPlaybackSpeed(1.0f)
         mc.setMediaItem(item, positionMs.coerceAtLeast(0L))
         mc.playWhenReady = playWhenReady
         mc.prepare()
     }
+
+    /**
+     * Precarga la canción con playWhenReady = false para que el buffer Wi-Fi termine
+     * antes de iniciar la reproducción en unísono.
+     */
+    fun prepareSingleSongForJam(song: SongEntity, initialPositionMs: Long) {
+        val mc = controller ?: run {
+            connect()
+            return
+        }
+        songMap[song.id] = song
+        val item = buildMediaItem(song) ?: return
+
+        mc.setPlaybackSpeed(1.0f)
+        mc.playWhenReady = false
+        mc.setMediaItem(item, initialPositionMs.coerceAtLeast(0L))
+        mc.prepare()
+    }
+
+    fun isPlayerBuffering(): Boolean = controller?.playbackState == Player.STATE_BUFFERING
+
+    fun getCurrentPlaybackSpeed(): Float = controller?.playbackParameters?.speed ?: 1.0f
 
     fun setPlayWhenReady(play: Boolean) {
         val mc = controller ?: return
