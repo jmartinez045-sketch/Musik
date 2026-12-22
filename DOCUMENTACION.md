@@ -29,8 +29,8 @@ Repository (MusikRepository)
 3. **`library` (`LibraryScreen`)**: Pantalla de inicio con buscador, ordenación, filtro offline y lista adaptativa (`LazyColumn` en móvil, `LazyVerticalGrid` en pantallas anchas).
 4. **`playlists` (`PlaylistsScreen`)**: Creación, renombrado, borrado, descarga y reproducción de playlists.
 5. **`song_detail/{songId}` (`SongDetailScreen`)**: Pantalla de detalle con paso de parámetro `songId: Int`, carátula, acciones y ficha técnica.
-6. **`jam` (`JamScreen`)**: Sincronización de reproducción en red local (NSD + sockets).
-7. **`stats` (`AdvancedFeaturesScreen`)**: Funcionalidades avanzadas: gráficos personalizados con `Canvas` (distribución de formatos, métricas de catálogo, top artistas) y sensor acelerómetro en tiempo real (*Shake-to-Skip*).
+6. **`jam` (`JamScreen`)**: Sincronización en red local con dos modos: **Modo Altavoz (Unísono)** con pre-carga de buffer Wi-Fi, filtrado NTP por mediana y auto-calibración de latencia de códec, y **Playlist Compartida** para escuchar y controlar Play/Pause y cola entre todos.
+7. **`stats` (`AdvancedFeaturesScreen`)**: Estadísticas visuales (tarjetas KPI y gráficos personalizados con `Canvas`) y sensor acelerómetro en tiempo real (*Shake-to-Skip*).
 8. **`youtube` (`YoutubeAdminScreen`)**: Cola de descarga desde YouTube (solo administradores).
 9. **`settings` (`SettingsScreen`)**: Perfil de usuario, estado de permisos (`POST_NOTIFICATIONS`), selector de salida de audio, Bass Boost y ecualizador de bandas.
 
@@ -67,7 +67,8 @@ El desarrollo se organizó por capas:
 ## 6. Problemas Encontrados y Soluciones
 - **Ausencia de endpoint de registro en la API remota**: Se resolvió implementando `LocalUserEntity` en Room con hash SHA-256 y un catálogo de demostración inicial cuando la biblioteca está vacía, permitiendo probar todo el flujo Login/Registro sin requerir servidor activo.
 - **Navegación sin parámetros ni `NavHost` en la versión inicial**: Se refactorizó `MainActivity` para usar `NavHost` con `MusikRoutes` y `navArgument("songId")`, manteniendo el estado de las pestañas con `saveState`/`restoreState`.
-- **Pruebas de acelerómetro en emulador**: Se añadió en `AdvancedFeaturesScreen` una barra de fuerza G en tiempo real y un botón de *«Simular sacudida»* para validar *Shake-to-Skip* sin necesidad de dispositivo físico.
+- **Desfase variable entre canciones en Jam Wi-Fi**: Cada códec (MP3/FLAC) y dispositivo tarda un tiempo distinto en iniciar el stream. Se implementó una fase de pre-carga (`prepareSingleSongForJam`), filtrado de muestras NTP con menor RTT y mediana, controlador proporcional de velocidad (`0.92x..1.08x`) y auto-calibración dinámica de latencia tras cada `seekTo`. Además se separó **Modo Altavoz (unísono estricto)** de **Playlist Compartida (control colaborativo)**.
+- **Diseño móvil pulido**: Se aplicaron las directrices de la skill `mobile-design` (paleta OLED de alto contraste, objetivos táctiles mínimos de 48 dp, feedback háptico, etiquetas cortas en barra de navegación y bordes sutiles en tarjetas).
 
 ---
 

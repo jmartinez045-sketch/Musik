@@ -1,5 +1,6 @@
 package com.kronometro.musik.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,22 +17,25 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -89,7 +93,12 @@ fun LibraryScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -100,7 +109,12 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     FilterChip(
                         selected = offlineOnly,
                         onClick = onToggleOfflineOnly,
@@ -119,7 +133,7 @@ fun LibraryScreen(
                             selected = false,
                             onClick = { sortMenuExpanded = true },
                             label = { Text(sortOrder.label) },
-                            leadingIcon = { Icon(Icons.Rounded.Sort, contentDescription = null) }
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null) }
                         )
                         DropdownMenu(
                             expanded = sortMenuExpanded,
@@ -142,24 +156,42 @@ fun LibraryScreen(
                     Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar")
                 }
             }
+
+            val downloadedCount = remember(songs) { songs.count { it.isDownloaded } }
+            Text(
+                text = "${songs.size} canciones • $downloadedCount offline",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, start = 2.dp)
+            )
         }
 
         if (songs.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (offlineOnly) {
-                        "No hay canciones descargadas offline."
-                    } else if (searchQuery.isNotBlank()) {
-                        "Sin resultados para «$searchQuery»."
-                    } else {
-                        "No hay canciones en la biblioteca."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (offlineOnly) {
+                            "No hay canciones descargadas offline."
+                        } else if (searchQuery.isNotBlank()) {
+                            "Sin resultados para «$searchQuery»."
+                        } else {
+                            "No hay canciones en la biblioteca."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FilledTonalButton(onClick = onRefresh) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sincronizar catálogo")
+                    }
+                }
             }
         } else if (isWideScreen) {
             LazyVerticalGrid(

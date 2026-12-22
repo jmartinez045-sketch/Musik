@@ -89,7 +89,7 @@ fun RegisterScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Regístrate localmente en Room para usar Musik",
+                    text = "Crea tu cuenta para acceder a Musik",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

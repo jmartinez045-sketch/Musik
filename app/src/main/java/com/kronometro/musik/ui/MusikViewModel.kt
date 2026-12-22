@@ -153,9 +153,10 @@ class MusikViewModel(
         viewModelScope.launch {
             _isRegistering.value = true
             _registerError.value = null
-            when (val res = repository.registerLocalUser(username, email, password)) {
+            when (val res = repository.register(username, email, password)) {
                 is RepoResult.Success -> {
-                    _messages.tryEmit("Cuenta local creada. ¡Bienvenido, ${res.data.username}!")
+                    _messages.tryEmit("Cuenta creada. ¡Bienvenido, ${res.data.username}!")
+                    syncLibrary()
                 }
                 is RepoResult.Error -> {
                     _registerError.value = res.message
@@ -218,8 +219,64 @@ class MusikViewModel(
     }
 
     fun playSong(song: SongEntity, queue: List<SongEntity>) {
+        if (jamState.value.role == com.kronometro.musik.jam.JamRole.CLIENT) {
+            if (jamState.value.mode == com.kronometro.musik.jam.JamMode.SHARED_PLAYLIST) {
+                addSongToJam(song)
+            } else {
+                _messages.tryEmit("En Modo Altavoz el Host controla la reproducción.")
+            }
+            return
+        }
         val index = queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         playerController.playQueue(queue, index)
+    }
+
+    fun togglePlayPause() {
+        val jam = jamState.value
+        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
+            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        ) {
+            _messages.tryEmit("Modo Altavoz: el Host controla la reproducción.")
+            return
+        }
+        jamManager.requestTogglePlayPause()
+    }
+
+    fun skipNext() {
+        val jam = jamState.value
+        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
+            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        ) {
+            _messages.tryEmit("Modo Altavoz: el Host controla la reproducción.")
+            return
+        }
+        jamManager.requestNext()
+    }
+
+    fun skipPrevious() {
+        val jam = jamState.value
+        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
+            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        ) {
+            _messages.tryEmit("Modo Altavoz: el Host controla la reproducción.")
+            return
+        }
+        jamManager.requestPrevious()
+    }
+
+    fun seekTo(positionMs: Long) {
+        val jam = jamState.value
+        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
+            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        ) {
+            return
+        }
+        jamManager.requestSeekTo(positionMs)
+    }
+
+    fun addSongToJam(song: SongEntity) {
+        jamManager.requestAddSongToJam(song)
+        _messages.tryEmit("Añadida «${song.titulo}» a la cola de la Jam")
     }
 
     fun playPlaylist(playlist: PlaylistEntity) {

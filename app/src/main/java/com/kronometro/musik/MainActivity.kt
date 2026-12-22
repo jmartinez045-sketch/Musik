@@ -9,7 +9,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,15 +19,18 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material3.AlertDialog
@@ -40,9 +45,11 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
@@ -212,9 +220,9 @@ private fun MusikRoot(
     val navItems = remember(activeSession.isAdmin) {
         buildList {
             add(NavDestinationItem(MusikRoutes.LIBRARY, "Biblioteca", Icons.Rounded.LibraryMusic))
-            add(NavDestinationItem(MusikRoutes.PLAYLISTS, "Playlists", Icons.Rounded.QueueMusic))
+            add(NavDestinationItem(MusikRoutes.PLAYLISTS, "Playlists", Icons.AutoMirrored.Rounded.QueueMusic))
             add(NavDestinationItem(MusikRoutes.JAM, "Jam", Icons.Rounded.SpeakerGroup))
-            add(NavDestinationItem(MusikRoutes.STATS, "Sensores", Icons.Rounded.BarChart))
+            add(NavDestinationItem(MusikRoutes.STATS, "Stats", Icons.Rounded.BarChart))
             if (activeSession.isAdmin) {
                 add(NavDestinationItem(MusikRoutes.YOUTUBE, "YouTube", Icons.Rounded.CloudDownload))
             }
@@ -251,14 +259,54 @@ private fun MusikRoot(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                ),
                 title = {
-                    Column {
-                        Text("Musik", fontWeight = FontWeight.Bold)
-                        Text(
-                            text = activeSession.username + if (activeSession.isAdmin) " (Admin)" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = activeSession.username.take(1).uppercase(),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Musik",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = activeSession.username,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (activeSession.isAdmin) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = "ADMIN",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 },
                 actions = {
@@ -275,12 +323,15 @@ private fun MusikRoot(
             Column {
                 MiniPlayerBar(
                     state = playbackState,
+                    jamState = jamState,
                     onExpand = { showNowPlaying = true },
-                    onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
-                    onNext = { viewModel.playerController.skipNext() }
+                    onTogglePlayPause = viewModel::togglePlayPause,
+                    onNext = viewModel::skipNext
                 )
                 if (!isWideScreen) {
-                    NavigationBar {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
                         navItems.forEach { item ->
                             NavigationBarItem(
                                 selected = currentRoute == item.route,
@@ -376,13 +427,21 @@ private fun MusikRoot(
                 composable(MusikRoutes.JAM) {
                     JamScreen(
                         state = jamState,
+                        playbackState = playbackState,
+                        allSongs = allSongs,
                         userName = activeSession.username,
                         onStartHosting = viewModel.jamManager::startHosting,
+                        onSwitchHostMode = viewModel.jamManager::switchHostMode,
                         onStartDiscovery = viewModel.jamManager::startDiscovery,
                         onStopDiscovery = viewModel.jamManager::stopDiscovery,
                         onJoinJam = viewModel.jamManager::joinJam,
                         onStopJam = viewModel.jamManager::stopJam,
                         onManualOffsetChange = viewModel.jamManager::setManualOffsetMs,
+                        onTogglePlayPause = viewModel::togglePlayPause,
+                        onNext = viewModel::skipNext,
+                        onPrevious = viewModel::skipPrevious,
+                        onAddSongToJam = viewModel::addSongToJam,
+                        onPlayQueueIndex = viewModel.jamManager::requestPlayQueueIndex,
                         onClearError = viewModel.jamManager::clearError
                     )
                 }
@@ -462,10 +521,10 @@ private fun MusikRoot(
             state = playbackState,
             currentSong = currentSong,
             onDismiss = { showNowPlaying = false },
-            onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
-            onSeekTo = { viewModel.playerController.seekTo(it) },
-            onPrevious = { viewModel.playerController.skipPrevious() },
-            onNext = { viewModel.playerController.skipNext() },
+            onTogglePlayPause = viewModel::togglePlayPause,
+            onSeekTo = viewModel::seekTo,
+            onPrevious = viewModel::skipPrevious,
+            onNext = viewModel::skipNext,
             onToggleShuffle = { viewModel.playerController.toggleShuffle() },
             onCycleRepeat = { viewModel.playerController.cycleRepeatMode() },
             onToggleFavorite = viewModel::toggleFavorite,
@@ -494,7 +553,7 @@ private fun MusikRoot(
                                     .padding(vertical = 12.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.QueueMusic, contentDescription = null)
+                                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null)
                                 Spacer(Modifier.width(12.dp))
                                 Text(pl.nombre, style = MaterialTheme.typography.bodyLarge)
                             }
