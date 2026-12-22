@@ -464,12 +464,12 @@ class JamManager(
         }
     }
 
-    private fun buildHostStateMessage(): JamWireMessage? {
-        val song = playerController.getCurrentSongEntity() ?: return null
+    private suspend fun buildHostStateMessage(): JamWireMessage? = withContext(Dispatchers.Main.immediate) {
+        val song = playerController.getCurrentSongEntity() ?: return@withContext null
         val posMs = playerController.getRawPositionMs()
         val isPlaying = playerController.isPlayWhenReady()
         val nowMs = SystemClock.elapsedRealtime()
-        return JamWireMessage(
+        JamWireMessage(
             type = JamMessageTypes.STATE,
             songId = song.id,
             songTitle = song.titulo,
@@ -485,12 +485,10 @@ class JamManager(
 
     private fun broadcastCurrentHostState() {
         if (_state.value.role != JamRole.HOST || clients.isEmpty()) return
-        scope.launch(Dispatchers.Main.immediate) {
+        scope.launch(Dispatchers.IO) {
             val msg = buildHostStateMessage() ?: return@launch
-            withContext(Dispatchers.IO) {
-                clients.values.forEach { client ->
-                    sendToClient(client, msg)
-                }
+            clients.values.forEach { client ->
+                sendToClient(client, msg)
             }
         }
     }
