@@ -316,10 +316,6 @@ class PlayerController(private val context: Context) {
         mc.prepare()
     }
 
-    fun isPlayerBuffering(): Boolean = controller?.playbackState == Player.STATE_BUFFERING
-
-    fun getCurrentPlaybackSpeed(): Float = controller?.playbackParameters?.speed ?: 1.0f
-
     fun setPlayWhenReady(play: Boolean) {
         val mc = controller ?: return
         mc.playWhenReady = play

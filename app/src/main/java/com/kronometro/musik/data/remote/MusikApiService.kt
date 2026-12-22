@@ -11,6 +11,9 @@ interface MusikApiService {
     @POST("api.php?accion=login")
     suspend fun login(@Body request: LoginRequest): Response<LoginResponse>
 
+    @POST("api.php?accion=registro")
+    suspend fun register(@Body request: RegisterRequest): Response<LoginResponse>
+
     @GET("api.php?accion=me")
     suspend fun me(): Response<MeResponse>
 
@@ -25,9 +28,6 @@ interface MusikApiService {
         @Query("limit") limit: Int? = null,
         @Query("offset") offset: Int? = null
     ): Response<SongsResponse>
-
-    @GET("api.php?accion=cancion")
-    suspend fun getSong(@Query("id") id: Int): Response<SongDetailResponse>
 
     @GET("api.php?accion=playlists")
     suspend fun getPlaylists(): Response<PlaylistsResponse>

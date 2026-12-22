@@ -41,7 +41,7 @@ data class AudioSettingsUiState(
     val bands: List<EqBandInfo> = emptyList(),
     val bassBoostSupported: Boolean = false,
     val bassBoostEnabled: Boolean = false,
-    val bassBoostStrength: Int = 0, // 0..1000
+    val bassBoostStrength: Int = 0, // de 0 a 1000
     val outputDevices: List<AudioOutputDeviceUi> = emptyList(),
     val selectedOutputDeviceId: Int? = null
 )

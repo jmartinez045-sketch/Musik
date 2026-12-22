@@ -8,22 +8,6 @@ import android.os.Build
 import android.os.SystemClock
 import com.kronometro.musik.data.local.SongEntity
 import com.kronometro.musik.player.PlayerController
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -37,6 +21,23 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class JamRole {
     NONE,
@@ -90,14 +91,14 @@ class JamManager(
         const val DEFAULT_PORT = 47832
         private const val SERVICE_TYPE = "_musikjam._tcp."
 
-        // Speaker mode (unison) tolerances
+        // Tolerancias del modo Altavoz (unísono)
         private const val SPEAKER_DEADBAND_MS = 18L
         private const val SPEAKER_HARD_SEEK_THRESHOLD_MS = 180L
         private const val SPEAKER_HARD_SEEK_COOLDOWN_MS = 1400L
         private const val SPEAKER_SYNC_LOOP_MS = 140L
         private const val SPEAKER_HEARTBEAT_MS = 850L
 
-        // Shared playlist mode tolerances (no pitch warping, gentle sync)
+        // Tolerancias de la playlist compartida (sin alterar la velocidad)
         private const val SHARED_HARD_SEEK_THRESHOLD_MS = 1200L
         private const val SHARED_SYNC_LOOP_MS = 500L
         private const val SHARED_HEARTBEAT_MS = 1800L
@@ -119,11 +120,11 @@ class JamManager(
 
     private var multicastLock: WifiManager.MulticastLock? = null
 
-    // Discovery
+    // Búsqueda de Jams en la red local
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val resolveMutex = Mutex()
 
-    // Host state
+    // Estado del anfitrión
     private var serverSocket: ServerSocket? = null
     private var hostAcceptJob: Job? = null
     private var hostHeartbeatJob: Job? = null
@@ -131,7 +132,7 @@ class JamManager(
     private val clients = ConcurrentHashMap<String, ConnectedClient>()
     private val songAddedBy = ConcurrentHashMap<Int, String>()
 
-    // Client state
+    // Estado del cliente
     private var clientSocket: Socket? = null
     private var clientWriter: BufferedWriter? = null
     private val clientWriteMutex = Mutex()
@@ -145,7 +146,7 @@ class JamManager(
     private var latestHostState: JamWireMessage? = null
     private var lastClientRttMs: Long = 0L
 
-    // Auto-calibration & pre-buffering state (Client)
+    // Autocalibración y precarga (cliente)
     private var pendingPrepareSongId: Int? = null
     private var pendingPrepareStartMs: Long = 0L
     private var lastHardSeekAtMs: Long = 0L
@@ -240,7 +241,7 @@ class JamManager(
         val manager = nsdManager ?: return
         resolveMutex.withLock {
             runCatching {
-                val resolved = kotlinx.coroutines.suspendCancellableCoroutine<NsdServiceInfo?> { cont ->
+                val resolved = suspendCancellableCoroutine<NsdServiceInfo?> { cont ->
                     @Suppress("DEPRECATION")
                     manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
@@ -751,7 +752,7 @@ class JamManager(
     private fun startClientPingLoop() {
         clientPingJob?.cancel()
         clientPingJob = scope.launch(Dispatchers.IO) {
-            // Burst initial pings for rapid NTP clock lock
+            // Ráfaga inicial de pings para estimar rápido el desfase de reloj
             repeat(9) {
                 if (!isActive) return@launch
                 sendFromClient(
@@ -787,7 +788,7 @@ class JamManager(
                 val songId = hostState.songId ?: continue
                 val isPlaying = hostState.isPlaying == true
 
-                // Handle pre-buffered ready transition in Speaker Mode
+                // Modo Altavoz: arrancar cuando termina la precarga
                 val pendingId = pendingPrepareSongId
                 if (pendingId != null && pendingId == songId) {
                     if (!isPlaying) {
@@ -831,7 +832,7 @@ class JamManager(
                 val drift = actualPos - expectedPos
 
                 if (mode == JamMode.SHARED_PLAYLIST) {
-                    // Shared Playlist mode: never warp speed, only jump if >1.2s out of sync
+                    // Playlist compartida: solo se salta si el desfase supera 1,2 s
                     playerController.setPlaybackSpeed(1.0f)
                     val now = SystemClock.elapsedRealtime()
                     if (abs(drift) > SHARED_HARD_SEEK_THRESHOLD_MS && now - lastHardSeekAtMs > 2_500L) {
@@ -848,17 +849,17 @@ class JamManager(
                     continue
                 }
 
-                // Speaker Mode (Unison): auto-calibrate residual seek latency + proportional speed controller
+                // Modo Altavoz: calibra la latencia del salto y ajusta la velocidad según el desfase
                 val now = SystemClock.elapsedRealtime()
                 if (awaitingCalibrationAfterSeek && now - lastHardSeekAtMs in 350L..1200L) {
                     awaitingCalibrationAfterSeek = false
-                    // Positive drift means client is ahead -> reduce autoSeekLatencyMs; negative -> increase
+                    // Desfase positivo: el cliente va adelantado, se reduce la latencia estimada
                     val updated = (autoSeekLatencyMs - (drift * 0.55).roundToLong()).coerceIn(0L, 350L)
                     autoSeekLatencyMs = updated
                     _state.update { it.copy(autoLatencyMs = updated) }
                 }
 
-                // Dynamic hard threshold scales mildly with Wi-Fi jitter so jittery networks don't thrash
+                // El umbral crece con la variación de la red para no saltar continuamente
                 val dynamicHardThreshold = (SPEAKER_HARD_SEEK_THRESHOLD_MS + (_state.value.jitterMs / 2L))
                     .coerceIn(SPEAKER_HARD_SEEK_THRESHOLD_MS, 280L)
 
@@ -873,7 +874,7 @@ class JamManager(
                         }
                     }
                     abs(drift) > SPEAKER_DEADBAND_MS -> {
-                        // Proportional speed adjustment: smooth, click-free micro-alignment
+                        // Corrección suave mediante la velocidad de reproducción
                         val targetSpeed = (1.0f - (drift / 1100f)).coerceIn(0.92f, 1.08f)
                         playerController.setPlaybackSpeed(targetSpeed)
                         _state.update {
@@ -975,7 +976,7 @@ class JamManager(
                         )
 
                         if (mode == JamMode.SPEAKER) {
-                            // Pre-buffer cleanly before starting so codec/Wi-Fi startup delay is eliminated
+                            // Precarga antes de empezar para evitar el retardo del códec y del Wi-Fi
                             pendingPrepareSongId = songId
                             pendingPrepareStartMs = SystemClock.elapsedRealtime()
                             playerController.prepareSingleSongForJam(song, targetPos)
@@ -1008,7 +1009,7 @@ class JamManager(
         }
     }
 
-    // --- Shared Playlist & Playback Controls (Host or Client) ---
+    // Controles de reproducción (anfitrión o cliente)
 
     fun requestTogglePlayPause() {
         val role = _state.value.role

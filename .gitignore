@@ -1,13 +1,17 @@
+# Compilación
 .gradle/
 .kotlin/
 build/
-app/build/
-local.properties
+.cxx/
 *.apk
 *.ap_
 *.aab
+Versiones/
+
+# Configuración local
+local.properties
 .idea/
 *.iml
-.DS_Store
 captures/
-.cxx/
+.DS_Store
+.agents/

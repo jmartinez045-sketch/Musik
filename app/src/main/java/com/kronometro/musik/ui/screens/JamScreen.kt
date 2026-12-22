@@ -64,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -151,7 +152,7 @@ fun JamScreen(
 
         when (state.role) {
             JamRole.NONE -> {
-                // Create Jam Card with Mode Picker
+                // Crear una Jam
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -222,7 +223,7 @@ fun JamScreen(
                     }
                 }
 
-                // Join Jam Card
+                // Unirse a una Jam
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -570,7 +571,7 @@ fun JamScreen(
                         onPlayQueueIndex = onPlayQueueIndex
                     )
                 } else {
-                    // Speaker Mode: manual hardware latency fine-tuning (for Bluetooth speakers)
+                    // Ajuste manual de latencia, útil con altavoces Bluetooth
                     Card(
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -649,7 +650,7 @@ fun JamScreen(
 private fun JamModeOptionCard(
     mode: JamMode,
     selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -741,7 +742,7 @@ private fun SharedJamControlsCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Thumb-friendly shared playback controls
+            // Controles de reproducción
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface

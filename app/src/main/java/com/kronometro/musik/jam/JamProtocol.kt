@@ -76,7 +76,7 @@ object JamMessageTypes {
     const val PEERS = "peers"
     const val BYE = "bye"
 
-    // Shared Playlist control commands (Client -> Host)
+    // Órdenes de control de la playlist compartida (cliente -> anfitrión)
     const val CMD_TOGGLE_PLAY = "cmd_toggle_play"
     const val CMD_NEXT = "cmd_next"
     const val CMD_PREV = "cmd_prev"

@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -208,12 +209,12 @@ private fun LibraryStatsChartCard(
                     drawRoundRect(
                         color = color.copy(alpha = 0.2f),
                         size = size,
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f)
+                        cornerRadius = CornerRadius(12f, 12f)
                     )
                     drawRoundRect(
                         color = color,
                         size = Size(width = size.width * fraction, height = size.height),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f)
+                        cornerRadius = CornerRadius(12f, 12f)
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -361,12 +362,12 @@ private fun TopArtistsCard(songs: List<SongEntity>) {
                         drawRoundRect(
                             color = barColor.copy(alpha = 0.2f),
                             size = size,
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f)
+                            cornerRadius = CornerRadius(10f, 10f)
                         )
                         drawRoundRect(
                             color = barColor,
                             size = Size(size.width * fraction, size.height),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f)
+                            cornerRadius = CornerRadius(10f, 10f)
                         )
                     }
                 }
@@ -448,12 +449,12 @@ private fun AccelerometerCard(
                 drawRoundRect(
                     color = gaugeColor.copy(alpha = 0.2f),
                     size = size,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f)
+                    cornerRadius = CornerRadius(12f, 12f)
                 )
                 drawRoundRect(
                     color = gaugeColor,
                     size = Size(size.width * gNormalized, size.height),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f)
+                    cornerRadius = CornerRadius(12f, 12f)
                 )
             }
 

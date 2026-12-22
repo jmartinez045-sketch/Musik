@@ -78,7 +78,7 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 0. Perfil de usuario y permisos
+        // Perfil de usuario y permisos
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -181,7 +181,7 @@ fun SettingsScreen(
             }
         }
 
-        // 1. Salida de audio
+        // Salida de audio
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -274,7 +274,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Bass Boost
+        // Refuerzo de graves
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -321,7 +321,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Ecualizador (Bajos, Medios y Altos)
+        // Ecualizador
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),

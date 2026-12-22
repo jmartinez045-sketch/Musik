@@ -3,7 +3,6 @@ package com.kronometro.musik.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.kronometro.musik.di.AppContainer
 import com.kronometro.musik.data.MusikRepository
 import com.kronometro.musik.data.RepoResult
 import com.kronometro.musik.data.auth.AuthSession
@@ -12,7 +11,10 @@ import com.kronometro.musik.data.local.SongEntity
 import com.kronometro.musik.data.offline.DownloadState
 import com.kronometro.musik.data.offline.OfflineDownloadManager
 import com.kronometro.musik.data.remote.YoutubeDownloadItemDto
+import com.kronometro.musik.di.AppContainer
 import com.kronometro.musik.jam.JamManager
+import com.kronometro.musik.jam.JamMode
+import com.kronometro.musik.jam.JamRole
 import com.kronometro.musik.jam.JamUiState
 import com.kronometro.musik.player.PlaybackUiState
 import com.kronometro.musik.player.PlayerController
@@ -29,13 +31,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-enum class SortOrder(val apiValue: String, val label: String) {
-    TITLE_ASC("titulo-asc", "Título (A-Z)"),
-    TITLE_DESC("titulo-desc", "Título (Z-A)"),
-    ARTIST_ASC("artista-asc", "Artista (A-Z)"),
-    ARTIST_DESC("artista-desc", "Artista (Z-A)")
-}
 
 class MusikViewModel(
     private val repository: MusikRepository,
@@ -219,8 +214,8 @@ class MusikViewModel(
     }
 
     fun playSong(song: SongEntity, queue: List<SongEntity>) {
-        if (jamState.value.role == com.kronometro.musik.jam.JamRole.CLIENT) {
-            if (jamState.value.mode == com.kronometro.musik.jam.JamMode.SHARED_PLAYLIST) {
+        if (jamState.value.role == JamRole.CLIENT) {
+            if (jamState.value.mode == JamMode.SHARED_PLAYLIST) {
                 addSongToJam(song)
             } else {
                 _messages.tryEmit("En Modo Altavoz el Host controla la reproducción.")
@@ -233,8 +228,8 @@ class MusikViewModel(
 
     fun togglePlayPause() {
         val jam = jamState.value
-        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
-            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        if (jam.role == JamRole.CLIENT &&
+            jam.mode == JamMode.SPEAKER
         ) {
             _messages.tryEmit("Modo Altavoz: el Host controla la reproducción.")
             return
@@ -244,8 +239,8 @@ class MusikViewModel(
 
     fun skipNext() {
         val jam = jamState.value
-        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
-            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        if (jam.role == JamRole.CLIENT &&
+            jam.mode == JamMode.SPEAKER
         ) {
             _messages.tryEmit("Modo Altavoz: el Host controla la reproducción.")
             return
@@ -255,8 +250,8 @@ class MusikViewModel(
 
     fun skipPrevious() {
         val jam = jamState.value
-        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
-            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        if (jam.role == JamRole.CLIENT &&
+            jam.mode == JamMode.SPEAKER
         ) {
             _messages.tryEmit("Modo Altavoz: el Host controla la reproducción.")
             return
@@ -266,8 +261,8 @@ class MusikViewModel(
 
     fun seekTo(positionMs: Long) {
         val jam = jamState.value
-        if (jam.role == com.kronometro.musik.jam.JamRole.CLIENT &&
-            jam.mode == com.kronometro.musik.jam.JamMode.SPEAKER
+        if (jam.role == JamRole.CLIENT &&
+            jam.mode == JamMode.SPEAKER
         ) {
             return
         }

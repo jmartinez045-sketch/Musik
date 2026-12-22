@@ -13,12 +13,6 @@ interface MusikDao {
     @Query("SELECT * FROM songs ORDER BY titulo COLLATE NOCASE ASC")
     fun observeAllSongs(): Flow<List<SongEntity>>
 
-    @Query("SELECT * FROM songs WHERE localFilePath IS NOT NULL ORDER BY titulo COLLATE NOCASE ASC")
-    fun observeDownloadedSongs(): Flow<List<SongEntity>>
-
-    @Query("SELECT * FROM songs WHERE esFavorita = 1 ORDER BY titulo COLLATE NOCASE ASC")
-    fun observeFavoriteSongs(): Flow<List<SongEntity>>
-
     @Query("SELECT * FROM songs WHERE id = :id")
     suspend fun getSongById(id: Int): SongEntity?
 

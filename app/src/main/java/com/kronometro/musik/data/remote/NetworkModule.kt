@@ -27,10 +27,11 @@ class NetworkModule(
     private val authInterceptor = Interceptor { chain ->
         val original = chain.request()
         val isApiHost = original.url.host.equals("kronometro.servegame.com", ignoreCase = true)
-        val isLogin = original.url.queryParameter("accion") == "login"
+        val action = original.url.queryParameter("accion")
+        val isAuthFree = action == "login" || action == "registro"
         val token = tokenStore.currentToken
 
-        val request = if (isApiHost && !isLogin && !token.isNullOrBlank()) {
+        val request = if (isApiHost && !isAuthFree && !token.isNullOrBlank()) {
             original.newBuilder()
                 .header("Authorization", "Bearer $token")
                 .build()
@@ -39,7 +40,7 @@ class NetworkModule(
         }
 
         val response = chain.proceed(request)
-        if (response.code == 401 && isApiHost && !isLogin) {
+        if (response.code == 401 && isApiHost && !isAuthFree) {
             tokenStore.clear()
         }
         response

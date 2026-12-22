@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.kronometro.musik.data.remote.PlaylistDto
 import com.kronometro.musik.data.remote.SongDto
+import java.io.File
 
 @Entity(tableName = "songs")
 data class SongEntity(
@@ -22,7 +23,7 @@ data class SongEntity(
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isDownloaded: Boolean
-        get() = !localFilePath.isNullOrBlank() && java.io.File(localFilePath).exists()
+        get() = !localFilePath.isNullOrBlank() && File(localFilePath).exists()
 }
 
 @Entity(tableName = "playlists")

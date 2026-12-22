@@ -41,6 +41,14 @@ data class LoginRequest(
 )
 
 @Serializable
+data class RegisterRequest(
+    val usuario: String,
+    val correo: String,
+    val password: String,
+    val dispositivo: String? = null
+)
+
+@Serializable
 data class LoginResponse(
     val ok: Boolean,
     val token: String? = null,
@@ -89,14 +97,6 @@ data class SongsResponse(
     val total: Int = 0,
     @SerialName("favoritos_playlist_id") val favoritosPlaylistId: Int? = null,
     val canciones: List<SongDto> = emptyList(),
-    val error: String? = null,
-    val msg: String? = null
-)
-
-@Serializable
-data class SongDetailResponse(
-    val ok: Boolean,
-    val cancion: SongDto? = null,
     val error: String? = null,
     val msg: String? = null
 )

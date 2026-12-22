@@ -79,7 +79,7 @@ HTTP 403 con error "sin_acceso".
     "favoritos_playlist_id": 5,
     "usuario": {
       "id": 1,
-      "usuario": "kr0n0m3tr0",
+      "usuario": "usuario_ejemplo",
       "es_admin": true
     }
   }
@@ -94,7 +94,7 @@ HTTP 403 con error "sin_acceso".
     "favoritos_playlist_id": 5,
     "usuario": {
       "id": 1,
-      "usuario": "kr0n0m3tr0",
+      "usuario": "usuario_ejemplo",
       "es_admin": true
     }
   }
@@ -340,7 +340,7 @@ Si usuario.es_admin es false, estos endpoints devuelven HTTP 403.
   cancion en la biblioteca.
 
 --------------------------------------------------------------------------------
-7. RECOMENDACIONES DE ARQUITECTURA PARA EL AGENTE DE LA APP
+7. RECOMENDACIONES DE ARQUITECTURA PARA LA APP
 --------------------------------------------------------------------------------
 1. Reproduccion en segundo plano y pantalla de bloqueo:
    - iOS: activar Background Modes -> Audio, configurar AVAudioSession con

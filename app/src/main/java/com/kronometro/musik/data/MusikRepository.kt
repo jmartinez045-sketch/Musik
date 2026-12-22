@@ -8,19 +8,21 @@ import com.kronometro.musik.data.local.MusikDao
 import com.kronometro.musik.data.local.PlaylistEntity
 import com.kronometro.musik.data.local.SongEntity
 import com.kronometro.musik.data.local.toEntity
-import com.kronometro.musik.data.remote.UserDto
-import java.security.MessageDigest
 import com.kronometro.musik.data.remote.CreatePlaylistRequest
 import com.kronometro.musik.data.remote.DeletePlaylistRequest
 import com.kronometro.musik.data.remote.LoginRequest
 import com.kronometro.musik.data.remote.MusikApiService
 import com.kronometro.musik.data.remote.NetworkModule
 import com.kronometro.musik.data.remote.PlaylistSongRequest
+import com.kronometro.musik.data.remote.RegisterRequest
 import com.kronometro.musik.data.remote.RenamePlaylistRequest
 import com.kronometro.musik.data.remote.ToggleFavoriteRequest
+import com.kronometro.musik.data.remote.UserDto
 import com.kronometro.musik.data.remote.YoutubeDownloadItemDto
 import com.kronometro.musik.data.remote.YoutubeDownloadRequest
 import com.kronometro.musik.data.remote.YoutubeEnqueueResponse
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -38,7 +40,6 @@ class MusikRepository(
     val session: StateFlow<AuthSession?> = tokenStore.session
 
     fun observeSongs(): Flow<List<SongEntity>> = dao.observeAllSongs()
-    fun observeDownloadedSongs(): Flow<List<SongEntity>> = dao.observeDownloadedSongs()
     fun observePlaylists(): Flow<List<PlaylistEntity>> = dao.observePlaylists()
 
     suspend fun login(usuario: String, password: String): RepoResult<AuthSession> {
@@ -57,6 +58,37 @@ class MusikRepository(
         } catch (e: Exception) {
             tryLocalLogin(trimmed, password)
                 ?: RepoResult.Error(e.message ?: "No se pudo conectar con el servidor")
+        }
+    }
+
+    suspend fun register(
+        username: String,
+        email: String,
+        password: String
+    ): RepoResult<AuthSession> {
+        val cleanUser = username.trim()
+        val cleanEmail = email.trim()
+        if (!Regex("^[A-Za-z0-9_\\-]{3,30}$").matches(cleanUser)) {
+            return RepoResult.Error("El usuario debe tener entre 3 y 30 caracteres: letras sin acentos, números, guiones o guiones bajos.")
+        }
+        if (!cleanEmail.contains("@") || !cleanEmail.contains(".") || cleanEmail.length > 100) {
+            return RepoResult.Error("Introduce un correo electrónico válido.")
+        }
+        if (password.length < 8 || password.length > 72) {
+            return RepoResult.Error("La contraseña debe tener entre 8 y 72 caracteres.")
+        }
+        return try {
+            val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".take(100)
+            val response = api.register(RegisterRequest(cleanUser, cleanEmail, password, deviceName))
+            val body = response.body()
+            if (response.isSuccessful && body?.ok == true && body.token != null && body.usuario != null) {
+                tokenStore.saveSession(body.token, body.usuario, body.favoritosPlaylistId)
+                RepoResult.Success(tokenStore.session.value!!)
+            } else {
+                RepoResult.Error(body?.msg ?: network.parseErrorMessage(response), response.code())
+            }
+        } catch (e: Exception) {
+            RepoResult.Error(e.message ?: "No se pudo conectar con el servidor.")
         }
     }
 
@@ -167,7 +199,7 @@ class MusikRepository(
                 val existingById = dao.getAllSongsOnce().associateBy { it.id }
                 val entities = body.canciones.map { dto ->
                     val existingPath = existingById[dto.id]?.localFilePath
-                        ?.takeIf { java.io.File(it).exists() }
+                        ?.takeIf { File(it).exists() }
                     dto.toEntity(existingPath)
                 }
                 dao.replaceSongsPreservingDownloads(entities)
