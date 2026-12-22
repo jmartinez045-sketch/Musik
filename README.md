@@ -51,5 +51,4 @@ El registro y el primer inicio de sesión necesitan conexión con el servidor de
 
 ## Documentación
 
-- [Documentación de la práctica](docs/DOCUMENTACION.md)
 - [Guía de la API](docs/guia_api.txt)
