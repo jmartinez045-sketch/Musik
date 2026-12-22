@@ -1,0 +1,364 @@
+================================================================================
+GUIA DE INTEGRACION - MUSIK API (iOS & ANDROID)
+================================================================================
+
+Este documento describe como debe conectarse la aplicacion movil (iOS y Android)
+a la API de Musik del servidor web para autenticar usuarios, listar canciones,
+reproducir audio en streaming, descargar canciones para uso offline, gestionar
+playlists/favoritos y mostrar portadas.
+
+--------------------------------------------------------------------------------
+1. URL BASE Y REQUISITOS GENERALES
+--------------------------------------------------------------------------------
+- Dominio base (produccion):
+    https://kronometro.servegame.com
+- Endpoint principal de la API:
+    https://kronometro.servegame.com/musik/api.php
+- Formato de peticiones POST:
+    Se recomienda enviar "Content-Type: application/json" con cuerpo JSON.
+    (La API tambien acepta application/x-www-form-urlencoded / multipart.)
+- Formato de respuestas JSON:
+    Todas las respuestas JSON incluyen siempre el campo booleano "ok":
+      - Exito: {"ok": true, ...}
+      - Error: {"ok": false, "error": "codigo_error", "msg": "Mensaje legible"}
+- Codigos HTTP frecuentes:
+    200 / 201 : Operacion correcta
+    206       : Contenido parcial (peticiones Range de audio/descarga)
+    304       : No modificado (cache ETag vigente)
+    400       : Datos invalidos o incompletos
+    401       : No autenticado / token invalido o caducado / credenciales mal
+    403       : Cuenta sin permiso de acceso a Musik o sin permiso admin
+    404       : Cancion, playlist o archivo no encontrado
+    405       : Metodo HTTP incorrecto (p. ej. GET en vez de POST)
+    429       : Demasiados intentos de login fallidos (esperar unos minutos)
+    503       : Base de datos no disponible temporalmente
+
+IMPORTANTE SOBRE RUTAS RELATIVAS:
+La API devuelve rutas relativas a la raiz del sitio (por ejemplo
+"/musik/api.php?accion=descargar&id=12", "/musik/songs/archivo.mp3" o
+"/musik/covers/archivo.webp"). La app debe anteponer siempre su BASE_URL
+(ej. "https://kronometro.servegame.com" + ruta).
+
+--------------------------------------------------------------------------------
+2. AUTENTICACION (BEARER TOKEN)
+--------------------------------------------------------------------------------
+La app NO usa cookies de sesion web. Usa Bearer Token en la cabecera HTTP:
+    Authorization: Bearer <TOKEN_DE_64_CARACTERES_HEX>
+
+El token:
+- Tiene una validez deslizante de 180 dias (se renueva al usarse en la API).
+- Caduca automaticamente si el usuario cambia su contrasena en la web.
+- Debe guardarse de forma segura en el dispositivo (Keychain en iOS,
+  EncryptedSharedPreferences / Keystore en Android).
+- Si cualquier endpoint devuelve HTTP 401 ("token_invalido" o "no_autenticado"),
+  la app debe borrar el token local y pedir al usuario iniciar sesion de nuevo.
+
+Nota de permisos:
+Solo las cuentas autorizadas en Musik (en la web: musik/acceso.php) pueden
+entrar. Si un usuario registrado en la web no tiene permiso, el login devuelve
+HTTP 403 con error "sin_acceso".
+
+2.1. Iniciar sesion (Login)
+  POST /musik/api.php?accion=login
+  (No requiere cabecera Authorization)
+
+  Body JSON:
+  {
+    "usuario": "nombre_usuario_o_correo",
+    "password": "su_password",
+    "dispositivo": "iPhone 15"
+  }
+  ("dispositivo" es opcional, max 100 caracteres.)
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "token": "64_caracteres_hexadecimales...",
+    "token_tipo": "Bearer",
+    "caduca_en": "2027-06-07 19:50:00",
+    "favoritos_playlist_id": 5,
+    "usuario": {
+      "id": 1,
+      "usuario": "kr0n0m3tr0",
+      "es_admin": true
+    }
+  }
+
+2.2. Verificar sesion actual
+  GET /musik/api.php?accion=me
+  Headers: Authorization: Bearer <token>
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "favoritos_playlist_id": 5,
+    "usuario": {
+      "id": 1,
+      "usuario": "kr0n0m3tr0",
+      "es_admin": true
+    }
+  }
+
+2.3. Cerrar sesion (Logout)
+  POST /musik/api.php?accion=logout
+  Headers: Authorization: Bearer <token>
+
+  Revoca el token actual en el servidor.
+  Respuesta 200: {"ok": true, "msg": "Sesión cerrada correctamente."}
+
+--------------------------------------------------------------------------------
+3. BIBLIOTECA DE CANCIONES
+--------------------------------------------------------------------------------
+
+3.1. Listar canciones (todas o de una playlist)
+  GET /musik/api.php?accion=canciones
+  Headers: Authorization: Bearer <token>
+
+  Parametros de consulta (todos opcionales):
+    - playlist_id : ID entero de una playlist del usuario (filtra y ordena
+                    segun el orden de esa playlist).
+    - q           : Texto de busqueda (filtra por titulo o artista).
+    - orden       : "titulo-asc", "titulo-desc", "artista-asc", "artista-desc"
+                    (si se omite: orden por defecto del servidor).
+    - limit       : Limite de resultados (1..1000). Si se omite, devuelve todas.
+    - offset      : Desplazamiento para paginacion (por defecto 0).
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "total": 120,
+    "favoritos_playlist_id": 5,
+    "canciones": [
+      {
+        "id": 42,
+        "titulo": "Nombre de la cancion",
+        "artista": "Nombre del artista",
+        "archivo_nombre": "nombre_archivo.mp3",
+        "formato": "mp3",
+        "tamano_bytes": 8451234,
+        "tiene_portada": true,
+        "es_favorita": true,
+        "url_stream": "/musik/songs/nombre_archivo.mp3",
+        "url_descarga": "/musik/api.php?accion=descargar&id=42",
+        "url_portada": "/musik/covers/nombre_archivo.webp"
+      }
+    ]
+  }
+
+3.2. Obtener una cancion por ID
+  GET /musik/api.php?accion=cancion&id=42
+  Headers: Authorization: Bearer <token>
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "cancion": { ...objeto cancion igual que arriba... }
+  }
+
+--------------------------------------------------------------------------------
+4. REPRODUCCION EN STREAMING, DESCARGA OFFLINE Y PORTADAS
+--------------------------------------------------------------------------------
+TODOS los archivos multimedia estan protegidos. No son URLs publicas: el
+reproductor y el gestor de descargas de la app DEBEN enviar la cabecera:
+    Authorization: Bearer <token>
+
+4.1. Descargar cancion (para guardar offline en el dispositivo)
+  GET /musik/api.php?accion=descargar&id=42
+  (Tambien funciona: GET <BASE_URL> + url_stream + "?download=1")
+  Headers: Authorization: Bearer <token>
+
+  Caracteristicas del servidor:
+  - Envia Content-Disposition: attachment con el nombre original del archivo.
+  - Envia Content-Length exacto (ideal para barra de progreso).
+  - Soporta Accept-Ranges: bytes y cabecera HTTP Range (206 Partial Content)
+    para reanudar descargas interrumpidas.
+  - Soporta ETag / If-None-Match (304 Not Modified) y peticiones HEAD.
+  - Formatos posibles: mp3, m4a, aac, ogg, opus, flac, wav.
+
+4.2. Reproducir en streaming
+  GET <BASE_URL> + url_stream
+  (o GET /musik/api.php?accion=stream&id=42)
+  Headers: Authorization: Bearer <token>
+
+  Soporta peticiones Range (206 Partial Content), imprescindible para avanzar o
+  retroceder en la barra de progreso (seeking) en iOS y Android:
+  - En iOS (AVFoundation): usar AVURLAsset con la opcion
+    AVURLAssetHTTPHeaderFieldsKey: ["Authorization": "Bearer \(token)"]
+    para reproducir directamente con AVPlayer / AVPlayerItem.
+    Si la cancion ya esta descargada localmente, reproducir desde el archivo
+    local (URL(fileURLWithPath: ...)).
+  - En Android (Media3 / ExoPlayer): configurar DefaultHttpDataSource.Factory
+    con setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token")).
+    Para descargas offline, usar URLSessionDownloadTask (iOS) o WorkManager /
+    OkHttp / ExoPlayer DownloadManager (Android) enviando la misma cabecera.
+
+4.3. Obtener portada de una cancion
+  GET <BASE_URL> + url_portada
+  (o GET /musik/api.php?accion=portada&id=42)
+  Headers: Authorization: Bearer <token>
+
+  - Devuelve image/webp (o jpg/png si aplicase), con soporte ETag / 304.
+  - Si "tiene_portada" es false (o url_portada es null), el endpoint devuelve
+    404; la app debe mostrar una portada por defecto local.
+  - En librerias de imagenes (Kingfisher/Nuke en iOS, Coil/Glide en Android),
+    configurar un interceptor o header modifier para incluir
+    "Authorization: Bearer <token>" en peticiones al dominio de la API.
+
+--------------------------------------------------------------------------------
+5. PLAYLISTS Y FAVORITOS
+--------------------------------------------------------------------------------
+Cada usuario tiene una playlist fija llamada "Favoritos" (es_favoritos: true).
+No se puede borrar ni renombrar. Las demas playlists son propias de cada usuario.
+
+5.1. Listar playlists del usuario
+  GET /musik/api.php?accion=playlists
+  Headers: Authorization: Bearer <token>
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "favoritos_playlist_id": 5,
+    "playlists": [
+      {
+        "id": 5,
+        "nombre": "Favoritos",
+        "es_favoritos": true,
+        "total_canciones": 2,
+        "cancion_ids": [42, 17]
+      },
+      {
+        "id": 9,
+        "nombre": "Viaje",
+        "es_favoritos": false,
+        "total_canciones": 1,
+        "cancion_ids": [42]
+      }
+    ]
+  }
+  Nota: "cancion_ids" viene en el orden configurado de la playlist.
+
+5.2. Crear playlist
+  POST /musik/api.php?accion=playlist_crear
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body: {"nombre": "Gimnasio"}
+
+  Respuesta 201:
+  {
+    "ok": true,
+    "msg": "Playlist creada correctamente.",
+    "playlist": {
+      "id": 12,
+      "nombre": "Gimnasio",
+      "es_favoritos": false,
+      "total_canciones": 0,
+      "cancion_ids": []
+    }
+  }
+
+5.3. Renombrar playlist
+  POST /musik/api.php?accion=playlist_renombrar
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body: {"playlist_id": 12, "nombre": "Entreno"}
+
+  Respuesta 200: {"ok": true, "msg": "...", "playlist_id": 12, "nombre": "Entreno"}
+
+5.4. Eliminar playlist
+  POST /musik/api.php?accion=playlist_eliminar
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body: {"playlist_id": 12}
+
+  Respuesta 200: {"ok": true, "msg": "Playlist eliminada correctamente."}
+
+5.5. Anadir cancion a playlist
+  POST /musik/api.php?accion=playlist_anadir
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body: {"playlist_id": 12, "cancion_id": 42}
+
+  Respuesta 200: {"ok": true, "msg": "Canción añadida a la playlist."}
+
+5.6. Quitar cancion de playlist
+  POST /musik/api.php?accion=playlist_quitar
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body: {"playlist_id": 12, "cancion_id": 42}
+
+  Respuesta 200: {"ok": true, "msg": "Canción eliminada de la playlist."}
+
+5.7. Marcar / desmarcar favorita (toggle)
+  POST /musik/api.php?accion=favorito
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body: {"cancion_id": 42}
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "msg": "Canción añadida a Favoritos.",
+    "es_favorita": true,
+    "playlist_id": 5
+  }
+
+--------------------------------------------------------------------------------
+6. ANADIR CANCIONES DE YOUTUBE (SOLO USUARIO ADMIN: es_admin = true)
+--------------------------------------------------------------------------------
+Si usuario.es_admin es false, estos endpoints devuelven HTTP 403.
+
+6.1. Encolar enlaces de YouTube
+  POST /musik/api.php?accion=youtube_descargar
+  Headers: Authorization: Bearer <token>, Content-Type: application/json
+  Body:
+  {
+    "enlaces": [
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://youtu.be/oHg5SJYRHA0"
+    ]
+  }
+  (Acepta tambien un string con varios enlaces separados por saltos de linea.
+   Maximo 20 enlaces validos por peticion.)
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "encoladas": 2,
+    "enlaces_invalidos": 0,
+    "descargas": [
+      {"id": 10, "video_id": "dQw4w9WgXcQ", "estado": "pendiente", "archivo": null, "error": null}
+    ]
+  }
+
+6.2. Consultar estado de la cola de descargas
+  GET /musik/api.php?accion=youtube_estado
+  Headers: Authorization: Bearer <token>
+
+  Respuesta 200:
+  {
+    "ok": true,
+    "descargas": [
+      {"id": 10, "video_id": "dQw4w9WgXcQ", "estado": "lista", "archivo": "Cancion.mp3", "error": null}
+    ]
+  }
+  Estados posibles: "pendiente", "descargando", "lista", "error".
+  Cuando pase a "lista", refrescar GET ?accion=canciones para obtener la nueva
+  cancion en la biblioteca.
+
+--------------------------------------------------------------------------------
+7. RECOMENDACIONES DE ARQUITECTURA PARA EL AGENTE DE LA APP
+--------------------------------------------------------------------------------
+1. Reproduccion en segundo plano y pantalla de bloqueo:
+   - iOS: activar Background Modes -> Audio, configurar AVAudioSession con
+     categoria .playback y publicar metadatos/controles en MPNowPlayingInfoCenter
+     y MPRemoteCommandCenter.
+   - Android: usar Media3 MediaSessionService para reproduccion en segundo
+     plano, notificacion multimedia y controles en pantalla de bloqueo / coche.
+2. Modo Offline (descargas):
+   - Guardar en almacenamiento interno privado de la app el audio descargado
+     (indexado por cancion.id) y cachear las portadas y el catalogo JSON en
+     base de datos local (SQLite / Room / SwiftData).
+   - Al reproducir una cancion: comprobar primero si existe el fichero local
+     descargado; si existe, reproducir desde disco sin gastar datos; si no,
+     reproducir por streaming con url_stream + cabecera Bearer.
+   - Si una playlist completa se marca "Descargar para offline", descargar
+     secuencialmente las canciones de cancion_ids que aun no esten en disco.
+3. Limpieza de titulo:
+   - El servidor ya limpia caracteres Unicode invisibles en "titulo" y devuelve
+     "Sin título" / "Artista Desconocido" si faltan metadatos.
+4. No exponer ni loguear el Bearer token en consola en builds de produccion.
+================================================================================
